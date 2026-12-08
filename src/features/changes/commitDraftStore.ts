@@ -8,8 +8,8 @@ export type CommitDraft = {
 };
 
 /**
- * A message waiting to fill a repository's commit form, e.g. the one from
- * an undone commit. The form takes it when it next mounts.
+ * In-memory drafts keyed by repository, retained across tab switches and
+ * amend sessions. Undoing a commit can also seed a draft here.
  */
 export const useCommitDrafts = create<{
   drafts: Record<string, CommitDraft>;

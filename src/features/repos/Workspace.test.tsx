@@ -1,9 +1,11 @@
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RepositoryEntry } from "../../ipc";
 import { renderWithQuery } from "../../test/renderWithQuery";
 import { DEFAULT_SETTINGS } from "../settings/api";
+import { useCommitDrafts } from "../changes/commitDraftStore";
 import { Workspace } from "./Workspace";
 
 const responses: Record<string, unknown> = {
@@ -13,6 +15,7 @@ const responses: Record<string, unknown> = {
     unpushedTags: [],
   },
   branchList: [],
+  historyList: [],
   remoteInfo: {
     remotes: [{ name: "origin", url: "https://example.com/repo.git" }],
     defaultRemote: "origin",
@@ -32,7 +35,11 @@ vi.mock("../../ipc/bindings", () => ({
     {
       get: (_, name: string) => async () =>
         // settingsGet can't fail, so it returns the value itself.
-        name === "settingsGet" ? DEFAULT_SETTINGS : { status: "ok", data: responses[name] ?? null },
+        name === "settingsGet"
+          ? DEFAULT_SETTINGS
+          : name === "githubAccounts"
+            ? { accounts: [], authorizationSettingsUrl: "" }
+            : { status: "ok", data: responses[name] ?? null },
     },
   ),
 }));
@@ -48,7 +55,22 @@ const repo: RepositoryEntry = {
 };
 
 describe("Workspace", () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    vi.restoreAllMocks();
+    useCommitDrafts.setState({ drafts: {} });
+  });
+
+  it("retains the commit message after visiting the history tab", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<Workspace repositories={[repo]} selected={repo} />);
+    await user.type(await screen.findByLabelText("Summary"), "Keep this draft");
+    await user.type(screen.getByLabelText("Description"), "Still writing");
+    await user.click(screen.getByRole("tab", { name: "History" }));
+    expect(screen.queryByLabelText("Summary")).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("tab", { name: "Changes" }));
+    expect(await screen.findByLabelText("Summary")).toHaveValue("Keep this draft");
+    expect(screen.getByLabelText("Description")).toHaveValue("Still writing");
+  });
 
   it("renders the repository toolbar without React key warnings", async () => {
     const consoleError = vi.spyOn(console, "error");

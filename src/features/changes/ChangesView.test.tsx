@@ -125,7 +125,7 @@ const change = (path: string, staged: FileChange["staged"], unstaged: FileChange
 const lineText = (text: string) => (_: string, element: Element | null) =>
   element?.tagName === "SPAN" && element.textContent === text;
 
-function setup(files: FileChange[]) {
+function setup(files: FileChange[], repo = "/repo") {
   const status: RepoStatus = {
     branch: { head: "main", oid: "abc", upstream: null, ahead: 0, behind: 0 },
     files,
@@ -189,7 +189,7 @@ function setup(files: FileChange[]) {
   vi.mocked(commands.commitCreate).mockResolvedValue(ok("def"));
   vi.mocked(commands.commitCheck).mockResolvedValue(ok([]));
   vi.mocked(commands.commitIgnore).mockResolvedValue(ok(null));
-  return renderWithQuery(<ChangesView repo="/repo" />);
+  return renderWithQuery(<ChangesView repo={repo} />);
 }
 
 /** A line's selection box is named after the line. */
@@ -430,12 +430,97 @@ describe("ChangesView", () => {
     await waitFor(() => expect(commands.amendSave).toHaveBeenCalledTimes(1));
   });
 
-  it("fills the form once with a waiting draft", async () => {
-    useCommitDrafts.getState().set("/repo", { summary: "Undone work", description: "Why." });
+  it("keeps the complete draft when the changes panel remounts", async () => {
+    const user = userEvent.setup();
+    const view = setup([change("a.txt", "modified", null)]);
+    await user.type(await screen.findByLabelText("Summary"), "Unfinished commit");
+    await user.type(screen.getByLabelText("Description"), "Details\nMore details");
+    await user.click(screen.getByRole("button", { name: "Co-authors" }));
+    await user.type(screen.getByLabelText("Co-authors"), "Friend <friend@example.com>");
+    view.unmount();
+
     setup([change("a.txt", "modified", null)]);
+    expect(await screen.findByLabelText("Summary")).toHaveValue("Unfinished commit");
+    expect(screen.getByLabelText("Description")).toHaveValue("Details\nMore details");
+    expect(screen.getByLabelText("Co-authors")).toHaveValue("Friend <friend@example.com>");
+  });
+
+  it("restores a waiting draft and retains edits across remounts", async () => {
+    useCommitDrafts.getState().set("/repo", { summary: "Undone work", description: "Why." });
+    const view = setup([change("a.txt", "modified", null)]);
     expect(await screen.findByDisplayValue("Undone work")).toBeVisible();
     expect(screen.getByDisplayValue("Why.")).toBeVisible();
-    await waitFor(() => expect(useCommitDrafts.getState().drafts).toEqual({}));
+    fireEvent.change(screen.getByLabelText("Summary"), { target: { value: "Edited work" } });
+    view.unmount();
+    setup([change("a.txt", "modified", null)]);
+    expect(await screen.findByLabelText("Summary")).toHaveValue("Edited work");
+    expect(screen.getByLabelText("Description")).toHaveValue("Why.");
+  });
+
+  it("keeps drafts separate when switching repositories", async () => {
+    const first = setup([]);
+    fireEvent.change(await screen.findByLabelText("Summary"), {
+      target: { value: "First repository" },
+    });
+    first.unmount();
+    const second = setup([], "/other");
+    expect(await screen.findByLabelText("Summary")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("Summary"), { target: { value: "Other repository" } });
+    second.unmount();
+    setup([]);
+    expect(await screen.findByLabelText("Summary")).toHaveValue("First repository");
+  });
+
+  it.each(["success", "failure"] as const)(
+    "retains only unsuccessful drafts after a pending commit finishes with %s offscreen",
+    async (outcome) => {
+      const user = userEvent.setup();
+      const view = setup([change("a.txt", "modified", null)]);
+      let finish!: (result: Awaited<ReturnType<typeof commands.commitCreate>>) => void;
+      vi.mocked(commands.commitCreate).mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+      );
+      await user.type(await screen.findByLabelText("Summary"), "Pending commit");
+      await user.type(screen.getByLabelText("Description"), "Details");
+      await user.click(screen.getByRole("button", { name: "Commit to main" }));
+      await waitFor(() => expect(commands.commitCreate).toHaveBeenCalledTimes(1));
+      view.unmount();
+      finish(
+        outcome === "success"
+          ? ok("def")
+          : { status: "error", error: { kind: "head_moved", params: {}, detail: null } },
+      );
+      await waitFor(() => expect(view.client.isMutating()).toBe(0));
+      setup([change("a.txt", "modified", null)]);
+      expect(await screen.findByLabelText("Summary")).toHaveValue(
+        outcome === "success" ? "" : "Pending commit",
+      );
+      expect(screen.getByLabelText("Description")).toHaveValue(
+        outcome === "success" ? "" : "Details",
+      );
+    },
+  );
+
+  it("keeps edits made while a commit is pending", async () => {
+    const user = userEvent.setup();
+    setup([change("a.txt", "modified", null)]);
+    let finish!: (result: Awaited<ReturnType<typeof commands.commitCreate>>) => void;
+    vi.mocked(commands.commitCreate).mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await user.type(await screen.findByLabelText("Summary"), "Submitted commit");
+    await user.click(screen.getByRole("button", { name: "Commit to main" }));
+    await waitFor(() => expect(commands.commitCreate).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByLabelText("Summary"), { target: { value: "Next commit" } });
+    finish(ok("def"));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Commit to main" })).toBeEnabled(),
+    );
+    expect(screen.getByLabelText("Summary")).toHaveValue("Next commit");
   });
 
   it("asks for an identity before the first commit", async () => {

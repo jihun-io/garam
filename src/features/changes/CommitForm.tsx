@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useId, useState, type KeyboardEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
 
 import { ErrorMessage } from "../../components/ErrorMessage";
@@ -19,7 +19,7 @@ import { useSettings } from "../settings/api";
 import { useChangeActions, useIdentity } from "./api";
 import { useBeginAmend } from "./amendApi";
 import { CommitCheckDialog } from "./CommitCheckDialog";
-import { useCommitDrafts } from "./commitDraftStore";
+import { useCommitDrafts, type CommitDraft } from "./commitDraftStore";
 import styles from "./CommitForm.module.css";
 import { parseCoAuthors } from "./fileState";
 import { IdentityDialog } from "./IdentityDialog";
@@ -41,20 +41,13 @@ export function CommitForm({
   const { commit } = useChangeActions(repo);
   const identity = useIdentity(repo);
   const repoAccount = useRepoAccount(repo, identity.data?.effective.email ?? null);
-  // A waiting draft (from an undone commit) fills the form once.
   const draft = useCommitDrafts((s) => s.drafts[repo]);
   const clearDraft = useCommitDrafts((s) => s.clear);
-  const [summary, setSummary] = useState(draft?.summary ?? "");
-  const [description, setDescription] = useState(draft?.description ?? "");
-  useEffect(() => {
-    if (draft) clearDraft(repo);
-  }, [draft, clearDraft, repo]);
-  const [coAuthorsText, setCoAuthorsText] = useState(draft?.coAuthorsText ?? "");
-  const [showCoAuthors, setShowCoAuthors] = useState(draft?.showCoAuthors ?? false);
   const setDraft = useCommitDrafts((s) => s.set);
-  const beginAmend = useBeginAmend(repo, () =>
-    setDraft(repo, { summary, description, coAuthorsText, showCoAuthors }),
-  );
+  const { summary = "", description = "", coAuthorsText = "", showCoAuthors = false } = draft ?? {};
+  const updateDraft = (patch: Partial<CommitDraft>) =>
+    setDraft(repo, { summary, description, coAuthorsText, showCoAuthors, ...patch });
+  const beginAmend = useBeginAmend(repo);
   const [error, setError] = useState<AppError>();
   const [askIdentity, setAskIdentity] = useState(false);
   const [editRepoIdentity, setEditRepoIdentity] = useState(false);
@@ -99,22 +92,18 @@ export function CommitForm({
 
   const createCommit = () => {
     if (!coAuthors.ok) return;
-    commit.mutate(
-      { summary, description, coAuthors: coAuthors.coAuthors, amend: false },
-      {
-        onSuccess: () => {
-          setSummary("");
-          setDescription("");
-          setCoAuthorsText("");
-          setShowCoAuthors(false);
-        },
-        onError: (e) => {
-          const appError = toAppError(e);
-          if (appError.kind === "identity_missing") setAskIdentity(true);
-          else setError(appError);
-        },
-      },
-    );
+    // Finish even if switching tabs unmounts the form while Git is running.
+    void commit
+      .mutateAsync({ summary, description, coAuthors: coAuthors.coAuthors, amend: false })
+      .then(() => {
+        // Keep any new edits made while this commit was pending.
+        if (useCommitDrafts.getState().drafts[repo] === draft) clearDraft(repo);
+      })
+      .catch((e: unknown) => {
+        const appError = toAppError(e);
+        if (appError.kind === "identity_missing") setAskIdentity(true);
+        else setError(appError);
+      });
   };
 
   const onKeyDown = (e: KeyboardEvent) => {
@@ -154,7 +143,7 @@ export function CommitForm({
         className={styles.summary}
         placeholder={t("commit.summaryPlaceholder")}
         value={summary}
-        onChange={(e) => setSummary(e.target.value)}
+        onChange={(e) => updateDraft({ summary: e.target.value })}
         onKeyDown={onKeyDown}
         aria-describedby={summary.length > LONG_SUMMARY ? `${ids.summary}-long` : undefined}
       />
@@ -171,7 +160,7 @@ export function CommitForm({
         className={styles.description}
         placeholder={t("commit.descriptionPlaceholder")}
         value={description}
-        onChange={(e) => setDescription(e.target.value)}
+        onChange={(e) => updateDraft({ description: e.target.value })}
         onKeyDown={onKeyDown}
         rows={4}
       />
@@ -186,7 +175,7 @@ export function CommitForm({
             className={styles.description}
             placeholder={t("commit.coAuthorsPlaceholder")}
             value={coAuthorsText}
-            onChange={(e) => setCoAuthorsText(e.target.value)}
+            onChange={(e) => updateDraft({ coAuthorsText: e.target.value })}
             onKeyDown={onKeyDown}
             rows={2}
             aria-invalid={!coAuthors.ok}
@@ -211,7 +200,7 @@ export function CommitForm({
           type="button"
           className={styles.link}
           aria-expanded={showCoAuthors}
-          onClick={() => setShowCoAuthors((v) => !v)}
+          onClick={() => updateDraft({ showCoAuthors: !showCoAuthors })}
         >
           {t("commit.coAuthors")}
         </button>
